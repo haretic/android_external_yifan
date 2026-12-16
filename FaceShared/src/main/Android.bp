@@ -3,7 +3,10 @@ java_library_static {
     sdk_version: "current",
     srcs: ["java/**/*.java"],
     // Note: required does not get applied when building as static lib!
-    required: ["yifan-detect-class1.tflite", "yifan-mobile_face_net.tflite"],
+    required: [
+        "face-detect-yunet.tflite",
+        "face-recognize-sface.tflite",
+    ],
 
     static_libs: [
         "YifanBaseShared",
@@ -11,32 +14,16 @@ java_library_static {
     ],
 }
 
+// YuNet, MIT, from OpenCV Zoo, converted to TFLite at 320x320.
 prebuilt_etc {
-    name: "yifan-detect-class1.tflite",
-    filename: "detect-class1.tflite",
-    src: "assets/detect-class1.tflite",
-    sub_dir: "face",
-    required: ["yifan-detect-class1.txt"],
-}
-
-prebuilt_etc {
-    name: "yifan-detect-class1.txt",
-    filename: "detect-class1.txt",
-    src: "assets/detect-class1.txt",
+    name: "face-detect-yunet.tflite",
+    src: "assets/face-detect-yunet.tflite",
     sub_dir: "face",
 }
 
+// SFace, Apache-2.0, from OpenCV Zoo, converted to TFLite.
 prebuilt_etc {
-    name: "yifan-mobile_face_net.tflite",
-    filename: "mobile_face_net.tflite",
-    src: "assets/mobile_face_net.tflite",
-    sub_dir: "face",
-    required: ["yifan-mobile_face_net.txt"],
-}
-
-prebuilt_etc {
-    name: "yifan-mobile_face_net.txt",
-    filename: "mobile_face_net.txt",
-    src: "assets/mobile_face_net.txt",
+    name: "face-recognize-sface.tflite",
+    src: "assets/face-recognize-sface.tflite",
     sub_dir: "face",
 }

@@ -21,112 +21,30 @@ import android.content.res.AssetManager;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Matrix;
+import android.graphics.Paint;
 import android.graphics.RectF;
 import android.util.Log;
 
 import java.io.IOException;
-import java.util.LinkedList;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
-/**
- * Detect multiple faces in one large {@link Bitmap} and returns {@link Face} objects. Requires
- * preprocessed {@link InputImage} objects from {@link InputImageProcessor}.
- */
+/** Finds faces, and their eyes, nose and mouth, in a {@link Bitmap} with YuNet. */
 public class FaceDetector {
-    // Asset manager to load TFLite model
+    private static final String MODEL_FILE = "face-detect-yunet.tflite";
+    private static final int INPUT_SIZE = 320;
+    private static final int[] STRIDES = {8, 16, 32};
+
     private final AssetManager am;
-    // TFLite Model API
-    private SimilarityClassifier classifier;
-    // Optional settings
     private final boolean hwAcceleration, enhancedHwAcceleration;
     private final int numThreads;
     private final float minConfidence;
-    // Face Detection model parameters
-    private static final int TF_FD_API_INPUT_SIZE = 300;
-    private static final boolean TF_FD_API_IS_QUANTIZED = true;
-    private static final String TF_FD_API_MODEL_FILE = "detect-class1.tflite";
-    private static final String TF_FD_API_LABELS_FILE = "detect-class1.txt";
-    // Maintain aspect ratio or squish image?
-    private static final boolean MAINTAIN_ASPECT = false;
-
-    /**
-     * Wrapper around {@link Bitmap} to avoid user passing unprocessed data
-     *
-     * @see InputImageProcessor
-     */
-    public static class InputImage {
-        private final Bitmap processedImage;
-        private final Matrix cropToFrameTransform;
-
-        /* package-private */ InputImage(Bitmap processedImage, Matrix cropToFrameTransform) {
-            this.processedImage = processedImage;
-            this.cropToFrameTransform = cropToFrameTransform;
-        }
-
-        /* package-private */ Bitmap getProcessedImage() {
-            return processedImage;
-        }
-
-        /* package-private */ Matrix getCropToFrameTransform() {
-            return cropToFrameTransform;
-        }
-    }
-
-    /**
-     * Processes {@link Bitmap}s to compatible format
-     *
-     * @see InputImage
-     */
-    public static class InputImageProcessor {
-        private final Matrix frameToCropTransform;
-        private final Matrix cropToFrameTransform = new Matrix();
-
-        /**
-         * Create new {@link InputImage} processor.
-         *
-         * @param inputWidth width of the {@link Bitmap}s that are going to be processed
-         * @param inputHeight height of the {@link Bitmap}s that are going to be processed
-         * @param sensorOrientation rotation if the image should be rotated, or 0.
-         */
-        public InputImageProcessor(int inputWidth, int inputHeight, int sensorOrientation) {
-            frameToCropTransform =
-                    ImageUtils.getTransformationMatrix(
-                            sensorOrientation % 180 != 0 ? inputHeight : inputWidth,
-                            sensorOrientation % 180 != 0 ? inputWidth : inputHeight,
-                            TF_FD_API_INPUT_SIZE,
-                            TF_FD_API_INPUT_SIZE,
-                            0,
-                            MAINTAIN_ASPECT);
-            if (sensorOrientation != 0) {
-                Matrix myRotationMatrix =
-                        ImageUtils.getTransformationMatrix(
-                                inputWidth,
-                                inputHeight,
-                                sensorOrientation % 180 != 0 ? inputHeight : inputWidth,
-                                sensorOrientation % 180 != 0 ? inputWidth : inputHeight,
-                                sensorOrientation % 360,
-                                false);
-                frameToCropTransform.setConcat(frameToCropTransform, myRotationMatrix);
-            }
-            frameToCropTransform.invert(cropToFrameTransform);
-        }
-
-        /**
-         * Process {@link Bitmap} for use in AI model.
-         *
-         * @param input {@link Bitmap} with length/height that were specified in the constructor
-         * @return Processed {@link InputImage}
-         */
-        public InputImage process(Bitmap input) {
-            Bitmap croppedBitmap =
-                    Bitmap.createBitmap(
-                            TF_FD_API_INPUT_SIZE, TF_FD_API_INPUT_SIZE, Bitmap.Config.ARGB_8888);
-            final Canvas canvas = new Canvas(croppedBitmap);
-            canvas.drawBitmap(input, frameToCropTransform, null);
-            return new InputImage(croppedBitmap, cropToFrameTransform);
-        }
-    }
+    private final Bitmap scaled =
+            Bitmap.createBitmap(INPUT_SIZE, INPUT_SIZE, Bitmap.Config.ARGB_8888);
+    private final Canvas canvas = new Canvas(scaled);
+    private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private FaceModel model;
 
     /** An immutable result returned by a {@link FaceDetector} describing what was recognized. */
     public static class Face {
@@ -139,10 +57,18 @@ public class FaceDetector {
 
         private final RectF location;
 
-        /* package-private */ Face(final String id, final Float confidence, final RectF location) {
+        // Eyes, nose and corners of the mouth, where the location is.
+        private final float[] points;
+
+        /* package-private */ Face(
+                final String id,
+                final Float confidence,
+                final RectF location,
+                final float[] points) {
             this.id = id;
             this.confidence = confidence;
             this.location = location;
+            this.points = points;
         }
 
         /* package-private */ String getId() {
@@ -165,6 +91,10 @@ public class FaceDetector {
          */
         public RectF getLocation() {
             return new RectF(location);
+        }
+
+        /* package-private */ float[] getPoints() {
+            return points;
         }
 
         @Override
@@ -197,7 +127,6 @@ public class FaceDetector {
      *     this toggles XNNPACK
      * @param numThreads How many threads to use, if running on CPU or with XNNPACK
      * @return {@link FaceDetector} instance.
-     * @see #create(Context, float)
      */
     public static FaceDetector create(
             Context context,
@@ -205,25 +134,12 @@ public class FaceDetector {
             boolean hwAcceleration,
             boolean enhancedHwAcceleration,
             int numThreads) {
-        AssetManager assetmanager = null;
-        if (context != null) assetmanager = context.getAssets();
         return new FaceDetector(
-                assetmanager, minConfidence, hwAcceleration, enhancedHwAcceleration, numThreads);
-    }
-
-    /**
-     * Create {@link FaceDetector} instance with sensible defaults regarding hardware acceleration
-     * (CPU, XNNPACK, 4 threads).
-     *
-     * @param context Android {@link Context} object, may be in background.
-     * @param minConfidence Minimum confidence to track a detection, must be higher than 0.0f and
-     *     smaller than 1.0f
-     * @return {@link FaceDetector} instance.
-     * @see #create(Context, float, boolean, boolean, int)
-     */
-    @SuppressWarnings("unused")
-    public static FaceDetector create(Context context, float minConfidence) {
-        return create(context, minConfidence, false, true, 4);
+                context != null ? context.getAssets() : null,
+                minConfidence,
+                hwAcceleration,
+                enhancedHwAcceleration,
+                numThreads);
     }
 
     private FaceDetector(
@@ -239,46 +155,66 @@ public class FaceDetector {
         this.numThreads = numThreads;
     }
 
-    private SimilarityClassifier getClassifier() throws IOException {
-        if (classifier == null) {
-            classifier =
-                    SimilarityClassifier.create(
-                            am,
-                            TF_FD_API_MODEL_FILE,
-                            TF_FD_API_LABELS_FILE,
-                            TF_FD_API_INPUT_SIZE,
-                            TF_FD_API_IS_QUANTIZED,
-                            hwAcceleration,
-                            enhancedHwAcceleration,
-                            numThreads);
-        }
-        return classifier;
-    }
-
     /**
-     * Detect multiple faces in an {@link InputImage} and return their locations.
+     * Find the faces in a picture.
      *
-     * @param input Image, processed with {@link InputImageProcessor}
-     * @return List of {@link Face} objects
+     * @param input The {@link Bitmap} to process.
+     * @param rotation How far the picture has to be turned clockwise to be upright, in degrees.
+     * @return {@link List} of {@link Face}s, the surest first, where they are in the input; null if
+     *     the model can't be loaded.
      */
-    public List<Face> detectFaces(InputImage input) {
+    public List<Face> detectFaces(Bitmap input, int rotation) {
         try {
-            List<SimilarityClassifier.Recognition> results =
-                    getClassifier().recognizeImage(input.getProcessedImage());
-
-            final List<Face> mappedRecognitions = new LinkedList<>();
-            for (final SimilarityClassifier.Recognition result : results) {
-                final RectF location = result.getLocation();
-                if (location != null && result.getDistance() >= minConfidence) {
-                    input.getCropToFrameTransform().mapRect(location);
-                    mappedRecognitions.add(
-                            new Face(result.getId(), result.getDistance(), location));
-                }
+            if (model == null) {
+                model =
+                        new FaceModel(
+                                am,
+                                MODEL_FILE,
+                                INPUT_SIZE,
+                                true,
+                                hwAcceleration,
+                                enhancedHwAcceleration,
+                                numThreads);
             }
-            return mappedRecognitions;
         } catch (IOException e) {
-            Log.e("FaceDetector", Log.getStackTraceString(e));
+            Log.e("FaceDetector", "Can't load the model", e);
             return null;
         }
+
+        // Upright and as large as fits, without changing the face's shape.
+        final Matrix toModel = new Matrix();
+        toModel.postTranslate(-input.getWidth() / 2f, -input.getHeight() / 2f);
+        toModel.postRotate(rotation);
+        final float scale = INPUT_SIZE / (float) Math.max(input.getWidth(), input.getHeight());
+        toModel.postScale(scale, scale);
+        toModel.postTranslate(INPUT_SIZE / 2f, INPUT_SIZE / 2f);
+        final Matrix toInput = new Matrix();
+        toModel.invert(toInput);
+
+        canvas.drawColor(0xff000000);
+        canvas.drawBitmap(input, toModel, paint);
+        model.run(scaled);
+
+        final List<FaceMath.Detection> found = new ArrayList<>();
+        for (int stride : STRIDES) {
+            FaceMath.decode(
+                    model.output("cls_" + stride),
+                    model.output("obj_" + stride),
+                    model.output("bbox_" + stride),
+                    model.output("kps_" + stride),
+                    INPUT_SIZE,
+                    stride,
+                    minConfidence,
+                    found);
+        }
+
+        final List<Face> faces = new ArrayList<>();
+        for (FaceMath.Detection d : FaceMath.suppress(found)) {
+            final RectF location = new RectF(d.box[0], d.box[1], d.box[2], d.box[3]);
+            toInput.mapRect(location);
+            toInput.mapPoints(d.points);
+            faces.add(new Face("" + faces.size(), d.score, location, d.points));
+        }
+        return faces;
     }
 }

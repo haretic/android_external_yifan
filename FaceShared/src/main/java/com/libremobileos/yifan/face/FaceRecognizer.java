@@ -283,9 +283,8 @@ public class FaceRecognizer {
                 float[] extra,
                 int modelCount,
                 float modelRatio,
-                float brightnessTest1,
-                float brightnessTest2) {
-            super(id, title, distance, location, crop, extra, brightnessTest1, brightnessTest2);
+                int brightnessHint) {
+            super(id, title, distance, location, crop, extra, brightnessHint);
             this.confidence = confidence;
             this.modelRatio = modelRatio;
             this.modelCount = modelCount;
@@ -303,8 +302,7 @@ public class FaceRecognizer {
                     original.getExtra(),
                     modelCount,
                     modelRatio,
-                    original.brightnessTest1,
-                    original.brightnessTest2);
+                    original.brightnessHint);
         }
 
         /* package-private */ Face(
@@ -366,9 +364,7 @@ public class FaceRecognizer {
     public List<Face> recognize(Bitmap input) {
         final Set<String> savedFaces = storage.getNames();
         final List<Pair<FaceDetector.Face, FaceScanner.Face>> faces =
-                detector.process(
-                        input,
-                        true /* allow post processing, nobody will (should) use this class for registering faces */);
+                detector.process(input);
         final List<Face> results = new ArrayList<>();
 
         for (Pair<FaceDetector.Face, FaceScanner.Face> faceFacePair : faces) {

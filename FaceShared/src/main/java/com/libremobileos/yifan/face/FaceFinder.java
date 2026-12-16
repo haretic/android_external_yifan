@@ -32,19 +32,7 @@ import java.util.List;
 public class FaceFinder {
     private final FaceDetector faceDetector;
     /* package-private */ final FaceScanner faceScanner;
-    private volatile Input currentInput;
-
-    // Swapped as a whole, so a frame never sees one input's processor with another's rotation.
-    private static final class Input {
-        final FaceDetector.InputImageProcessor detectorInputProcessor;
-        final int sensorOrientation;
-
-        Input(int inputWidth, int inputHeight, int sensorOrientation) {
-            this.detectorInputProcessor =
-                    new FaceDetector.InputImageProcessor(inputWidth, inputHeight, sensorOrientation);
-            this.sensorOrientation = sensorOrientation;
-        }
-    }
+    private volatile int rotation;
 
     private FaceFinder(
             Context ctx,
@@ -60,7 +48,7 @@ public class FaceFinder {
                         ctx, minConfidence, hwAcceleration, enhancedHwAcceleration, numThreads);
         this.faceScanner =
                 FaceScanner.create(ctx, hwAcceleration, enhancedHwAcceleration, numThreads);
-        this.currentInput = new Input(inputWidth, inputHeight, sensorOrientation);
+        this.rotation = sensorOrientation;
     }
 
     /**
@@ -72,7 +60,7 @@ public class FaceFinder {
      * @param sensorOrientation rotation if the image should be rotated, or 0.
      */
     public void setInput(int inputWidth, int inputHeight, int sensorOrientation) {
-        this.currentInput = new Input(inputWidth, inputHeight, sensorOrientation);
+        this.rotation = sensorOrientation;
     }
 
     /**
@@ -136,42 +124,20 @@ public class FaceFinder {
     }
 
     /**
-     * Process a Bitmap using {@link FaceDetector}, scanning the resulting found faces using {@link
-     * FaceScanner} after manually cropping the image. Adds extra metadata (location) to {@link
-     * FaceScanner.Face} based on best effort basis.
+     * Find every face in a picture with {@link FaceDetector} and scan it with {@link FaceScanner}.
      *
      * @param input Bitmap to process.
-     * @param allowPostprocessing Allow postprocessing to improve detection quality. Undesirable
-     *     when registering faces.
      * @return {@link List} of {@link Pair}s of detection results from {@link FaceDetector} and
      *     {@link FaceScanner}
      */
-    public List<Pair<FaceDetector.Face, FaceScanner.Face>> process(
-            Bitmap input, boolean allowPostprocessing) {
-        final Input in = this.currentInput;
-        FaceDetector.InputImage inputImage = in.detectorInputProcessor.process(input);
-
-        final List<FaceDetector.Face> faces = faceDetector.detectFaces(inputImage);
+    public List<Pair<FaceDetector.Face, FaceScanner.Face>> process(Bitmap input) {
+        final List<FaceDetector.Face> faces = faceDetector.detectFaces(input, rotation);
         final List<Pair<FaceDetector.Face, FaceScanner.Face>> results = new ArrayList<>();
+        if (faces == null) return results;
 
-        if (faces != null && faces.size() > 0) {
-            final FaceScanner.InputImageProcessor scannerInputProcessor =
-                    new FaceScanner.InputImageProcessor(input, in.sensorOrientation);
-
-            for (FaceDetector.Face face : faces) {
-                if (face == null) continue;
-
-                FaceScanner.InputImage faceBmp = scannerInputProcessor.process(face.getLocation());
-                if (faceBmp == null) continue;
-
-                final FaceScanner.Face scanned =
-                        faceScanner.detectFace(faceBmp, allowPostprocessing);
-                if (scanned == null) continue;
-
-                scanned.addData(face.getId(), face.getLocation());
-
-                results.add(new Pair<>(face, scanned));
-            }
+        for (FaceDetector.Face face : faces) {
+            final FaceScanner.Face scanned = faceScanner.scan(input, face);
+            if (scanned != null) results.add(new Pair<>(face, scanned));
         }
 
         return results;

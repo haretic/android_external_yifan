@@ -20,218 +20,27 @@ import android.content.Context;
 import android.content.res.AssetManager;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
-import android.graphics.Color;
-import android.graphics.ColorMatrix;
-import android.graphics.ColorMatrixColorFilter;
 import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.RectF;
 import android.util.Log;
 
 import java.io.IOException;
-import java.util.List;
 import java.util.Locale;
 
-/**
- * Raw wrapper around AI model that scans ONE Face inside a perfectly cropped Bitmap and returns
- * facial features. Most likely, specialized classes like {@link FaceRecognizer} or {@link
- * FaceFinder} fit your use case better.
- */
+/** Turns a face found by {@link FaceDetector} into numbers that can be compared, with SFace. */
 public class FaceScanner {
-    // Asset manager to load TFLite model
+    private static final String MODEL_FILE = "face-recognize-sface.tflite";
+    private static final int INPUT_SIZE = 112;
+
+    // Mean brightness of the face, from 0 to 255.
+    private static final int TOO_DARK = 25, DARK = 50, BRIGHT = 205, TOO_BRIGHT = 230;
+
     private final AssetManager am;
-    // TFLite Model API
-    private SimilarityClassifier classifier;
-    // Optional settings
     private final boolean hwAcceleration, enhancedHwAcceleration;
     private final int numThreads;
-    // MobileFaceNet model parameters
-    private static final int TF_OD_API_INPUT_SIZE = 112;
-    private static final boolean TF_OD_API_IS_QUANTIZED = false;
-    private static final String TF_OD_API_MODEL_FILE = "mobile_face_net.tflite";
-    private static final String TF_OD_API_LABELS_FILE = "mobile_face_net.txt";
-    // Maintain aspect ratio or squish image?
-    private static final boolean MAINTAIN_ASPECT = false;
-    // Brightness data
-    private final float[][] brightnessTest;
-
-    /**
-     * Wrapper around Bitmap to avoid user passing unprocessed data
-     *
-     * @see InputImageProcessor
-     */
-    public static class InputImage {
-        private final Bitmap processedImage;
-        private final Bitmap userDisplayableImage;
-
-        /* package-private */ InputImage(Bitmap processedImage, Bitmap userDisplayableImage) {
-            this.processedImage = processedImage;
-            this.userDisplayableImage = userDisplayableImage;
-        }
-
-        /* package-private */ Bitmap getProcessedImage() {
-            return processedImage;
-        }
-
-        /* package-private */ Bitmap getUserDisplayableImage() {
-            return userDisplayableImage;
-        }
-    }
-
-    /**
-     * Processes Bitmaps to compatible format. This class supports 2 modes of operation:<br>
-     * 1. Preprocess perfectly cropped {@link Bitmap} to AI-compatible format, using the static
-     * method {@link #process(Bitmap, int)}<br>
-     * 2. Crop one large {@link Bitmap} to multiple {@link InputImage}s using bounds inside {@link
-     * RectF} objects, with {@link #InputImageProcessor(Bitmap, int)} and {@link #process(RectF)}.
-     * This allows processing multiple faces on one {@link Bitmap}, for usage with {@link
-     * FaceDetector} and similar classes.
-     *
-     * @see InputImage
-     */
-    public static class InputImageProcessor {
-        private final Bitmap portraitBmp;
-        private final Matrix transform;
-        private final int sensorOrientation;
-
-        /**
-         * If the class gets instantiated, we enter a special mode of operation for detecting
-         * multiple faces on one large {@link Bitmap}.
-         *
-         * @param rawImage The image with all faces to be detected
-         * @param sensorOrientation rotation if the image should be rotated, or 0.
-         */
-        public InputImageProcessor(Bitmap rawImage, int sensorOrientation) {
-            this.sensorOrientation = sensorOrientation;
-            Bitmap portraitBmp =
-                    Bitmap.createBitmap(
-                            (sensorOrientation % 180) == 90
-                                    ? rawImage.getHeight()
-                                    : rawImage.getWidth(),
-                            (sensorOrientation % 180) == 90
-                                    ? rawImage.getWidth()
-                                    : rawImage.getHeight(),
-                            Bitmap.Config.ARGB_8888);
-            transform =
-                    ImageUtils.getTransformationMatrix(
-                            rawImage.getWidth(),
-                            rawImage.getHeight(),
-                            rawImage.getWidth(),
-                            rawImage.getHeight(),
-                            0,
-                            MAINTAIN_ASPECT);
-            if (sensorOrientation != 0) {
-                Matrix myRotationMatrix =
-                        ImageUtils.getTransformationMatrix(
-                                rawImage.getWidth(),
-                                rawImage.getHeight(),
-                                sensorOrientation % 180 != 0
-                                        ? rawImage.getHeight()
-                                        : rawImage.getWidth(),
-                                sensorOrientation % 180 != 0
-                                        ? rawImage.getWidth()
-                                        : rawImage.getHeight(),
-                                sensorOrientation % 360,
-                                false);
-                transform.setConcat(myRotationMatrix, transform);
-            }
-            final Canvas cv = new Canvas(portraitBmp);
-            cv.drawBitmap(rawImage, transform, null);
-            this.portraitBmp = portraitBmp;
-        }
-
-        /**
-         * In normal mode of operation, we take a perfectly cropped {@link Bitmap} containing one
-         * face and process it.
-         *
-         * @param input Bitmap to process.
-         * @param sensorOrientation rotation if the image should be rotated, or 0.
-         * @return Converted {@link InputImage}
-         */
-        public static InputImage process(Bitmap input, int sensorOrientation) {
-            Matrix frameToCropTransform =
-                    ImageUtils.getTransformationMatrix(
-                            sensorOrientation % 180 != 0 ? input.getHeight() : input.getWidth(),
-                            sensorOrientation % 180 != 0 ? input.getWidth() : input.getHeight(),
-                            TF_OD_API_INPUT_SIZE,
-                            TF_OD_API_INPUT_SIZE,
-                            0,
-                            MAINTAIN_ASPECT);
-            if (sensorOrientation != 0) {
-                Matrix myRotationMatrix =
-                        ImageUtils.getTransformationMatrix(
-                                input.getWidth(),
-                                input.getHeight(),
-                                sensorOrientation % 180 != 0 ? input.getHeight() : input.getWidth(),
-                                sensorOrientation % 180 != 0 ? input.getWidth() : input.getHeight(),
-                                sensorOrientation % 360,
-                                false);
-                frameToCropTransform.setConcat(frameToCropTransform, myRotationMatrix);
-            }
-            Bitmap croppedBitmap =
-                    Bitmap.createBitmap(
-                            TF_OD_API_INPUT_SIZE, TF_OD_API_INPUT_SIZE, Bitmap.Config.ARGB_8888);
-            final Canvas canvas = new Canvas(croppedBitmap);
-            canvas.drawBitmap(input, frameToCropTransform, null);
-            return new InputImage(croppedBitmap, input);
-        }
-
-        /**
-         * In normal mode of operation, we take a perfectly cropped {@link Bitmap} containing one
-         * face and process it. This utility method uses sensorOrientation that was passed in the
-         * constructor and calls {@link #process(Bitmap, int)}
-         *
-         * @param input Bitmap to process.
-         * @return Converted {@link InputImage}
-         * @see #process(Bitmap, int)
-         */
-        public InputImage process(Bitmap input) {
-            return process(input, sensorOrientation);
-        }
-
-        /**
-         * In special mode of operation, we crop the image to detect multiple faces on one large
-         * {@link Bitmap} (in multiple passes).
-         *
-         * @param inputBB {@link RectF} containing location of face cropped out next
-         * @return Converted {@link InputImage}
-         */
-        public InputImage process(RectF inputBB) {
-            RectF faceBB = new RectF(inputBB);
-            transform.mapRect(faceBB);
-            if (faceBB.left < 0
-                    || faceBB.top < 0
-                    || faceBB.bottom < 0
-                    || faceBB.right < 0
-                    || (faceBB.left + faceBB.width()) > portraitBmp.getWidth()
-                    || (faceBB.top + faceBB.height()) > portraitBmp.getHeight()) return null;
-            return process(
-                    Bitmap.createBitmap(
-                            portraitBmp,
-                            (int) faceBB.left,
-                            (int) faceBB.top,
-                            (int) faceBB.width(),
-                            (int) faceBB.height()),
-                    0);
-        }
-    }
-
-    private float[] brightnessTest(int color) {
-        Bitmap b =
-                Bitmap.createBitmap(
-                        FaceScanner.TF_OD_API_INPUT_SIZE,
-                        FaceScanner.TF_OD_API_INPUT_SIZE,
-                        Bitmap.Config.ARGB_8888);
-        Canvas c = new Canvas(b);
-        c.drawColor(color);
-        List<SimilarityClassifier.Recognition> results;
-        try {
-            results = getClassifier().recognizeImage(b);
-        } catch (IOException e) {
-            throw new RuntimeException(e);
-        }
-        return results.get(0).getExtra()[0];
-    }
+    private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private FaceModel model;
 
     /** An immutable result returned by a FaceDetector describing what was recognized. */
     public static class Face {
@@ -250,7 +59,7 @@ public class FaceScanner {
 
         private final float[] extra;
 
-        /* package-private */ final float brightnessTest1, brightnessTest2;
+        /* package-private */ final int brightnessHint;
 
         /* package-private */ Face(
                 final String id,
@@ -259,16 +68,14 @@ public class FaceScanner {
                 final RectF location,
                 final Bitmap crop,
                 final float[] extra,
-                final float brightnessTest1,
-                final float brightnessTest2) {
+                final int brightnessHint) {
             this.id = id;
             this.title = title;
             this.distance = distance;
             this.location = location;
             this.crop = crop;
             this.extra = extra;
-            this.brightnessTest1 = brightnessTest1;
-            this.brightnessTest2 = brightnessTest2;
+            this.brightnessHint = brightnessHint;
         }
 
         /* package-private */ String getId() {
@@ -372,17 +179,13 @@ public class FaceScanner {
         }
 
         /**
-         * Get information about image brightness/face light conditions
+         * How well the face is lit.
          *
-         * @return negative if bad, 0 if neutral, positive if good
+         * @return -1 if it can't be compared reliably, 0 if it isn't good enough to enroll, 1 if
+         *     it's fine.
          */
         public int getBrightnessHint() {
-            return (brightnessTest1 < 0.5f || brightnessTest2 < 0.4f)
-                    ? -1
-                    : // really bad light
-                    (brightnessTest1 + brightnessTest2 < 2.2f
-                            ? 0 // suboptimal
-                            : 1); // optimal
+            return brightnessHint;
         }
 
         /**
@@ -458,29 +261,17 @@ public class FaceScanner {
      *     this toggles XNNPACK
      * @param numThreads How many threads to use, if running on CPU or with XNNPACK
      * @return {@link FaceScanner} instance.
-     * @see #create(Context)
      */
     public static FaceScanner create(
             Context context,
             boolean hwAcceleration,
             boolean enhancedHwAcceleration,
             int numThreads) {
-        AssetManager assetmanager = null;
-        if (context != null) assetmanager = context.getAssets();
-        return new FaceScanner(assetmanager, hwAcceleration, enhancedHwAcceleration, numThreads);
-    }
-
-    /**
-     * Create {@link FaceScanner} instance with sensible defaults regarding hardware acceleration
-     * (CPU, XNNPACK, 4 threads).
-     *
-     * @param context Android {@link Context} object, may be in background.
-     * @return {@link FaceScanner} instance.
-     * @see #create(Context, boolean, boolean, int)
-     */
-    @SuppressWarnings("unused")
-    public static FaceScanner create(Context context) {
-        return create(context, false, true, 4);
+        return new FaceScanner(
+                context != null ? context.getAssets() : null,
+                hwAcceleration,
+                enhancedHwAcceleration,
+                numThreads);
     }
 
     private FaceScanner(
@@ -492,94 +283,61 @@ public class FaceScanner {
         this.hwAcceleration = hwAcceleration;
         this.enhancedHwAcceleration = enhancedHwAcceleration;
         this.numThreads = numThreads;
-        this.brightnessTest =
-                new float[][] {brightnessTest(Color.WHITE), brightnessTest(Color.BLACK)};
-    }
-
-    private SimilarityClassifier getClassifier() throws IOException {
-        if (classifier == null) {
-            classifier =
-                    SimilarityClassifier.create(
-                            am,
-                            TF_OD_API_MODEL_FILE,
-                            TF_OD_API_LABELS_FILE,
-                            TF_OD_API_INPUT_SIZE,
-                            TF_OD_API_IS_QUANTIZED,
-                            hwAcceleration,
-                            enhancedHwAcceleration,
-                            numThreads);
-        }
-        return classifier;
     }
 
     /**
-     * Scan the face inside the {@link InputImage}.
+     * Scan one face of a picture.
      *
-     * @param input The {@link InputImage} to process
-     * @param allowPostprocessing Allow postprocessing to improve detection quality. Undesirable
-     *     when registering faces.
-     * @return {@link Face}
+     * @param input The {@link Bitmap} the face was found in.
+     * @param found The face to scan.
+     * @return {@link Face}, or null if it can't be scanned.
      */
-    public Face detectFace(InputImage input, boolean allowPostprocessing) {
+    public Face scan(Bitmap input, FaceDetector.Face found) {
         try {
-            List<SimilarityClassifier.Recognition> results =
-                    getClassifier().recognizeImage(input.getProcessedImage());
-            SimilarityClassifier.Recognition result = results.get(0);
-            float[] e = result.getExtra()[0];
-            Face f =
-                    new Face(
-                            result.getId(),
-                            result.getTitle(),
-                            result.getDistance(),
-                            null,
-                            input.getUserDisplayableImage(),
-                            e,
-                            Face.compare(e, brightnessTest[0]),
-                            Face.compare(e, brightnessTest[1]));
-            if (f.getBrightnessHint() == 0
-                    && allowPostprocessing /* try to improve light situation with postprocessing if its bad but not terrible */) {
-                Face f2 =
-                        detectFace(
-                                new InputImage(
-                                        doBrightnessPostProc(input.getProcessedImage()),
-                                        doBrightnessPostProc(input.getUserDisplayableImage())),
-                                false);
-                if (f2 == null) // Earlier logs will have printed the cause.
-                return null;
-                if (f2.getBrightnessHint() == 1) return f2; // Return if it helped.
+            if (model == null) {
+                model =
+                        new FaceModel(
+                                am,
+                                MODEL_FILE,
+                                INPUT_SIZE,
+                                false,
+                                hwAcceleration,
+                                enhancedHwAcceleration,
+                                numThreads);
             }
-            return f;
         } catch (IOException e) {
-            Log.e("FaceScanner", Log.getStackTraceString(e));
+            Log.e("FaceScanner", "Can't load the model", e);
             return null;
         }
+        final float[] values = FaceMath.align(found.getPoints());
+        if (values == null) return null;
+        final Matrix align = new Matrix();
+        align.setValues(values);
+
+        final Bitmap aligned = Bitmap.createBitmap(INPUT_SIZE, INPUT_SIZE, Bitmap.Config.ARGB_8888);
+        final Canvas canvas = new Canvas(aligned);
+        canvas.drawColor(0xff000000);
+        canvas.drawBitmap(input, align, paint);
+        model.run(aligned);
+        return new Face(
+                found.getId(),
+                "?",
+                Float.MAX_VALUE,
+                found.getLocation(),
+                aligned,
+                model.output(0),
+                brightnessHint(aligned));
     }
 
-    private Bitmap doBrightnessPostProc(Bitmap input) {
-        // 30, which has been obtained using manual testing, gives the best balance between
-        // brightness and trashing facial features
-        return changeBitmapContrastBrightness(input, 30f);
-    }
-
-    // https://stackoverflow.com/a/17887577
-    private static Bitmap changeBitmapContrastBrightness(Bitmap bmp, float brightness) {
-        ColorMatrix cm =
-                new ColorMatrix(
-                        new float[] {
-                            1, 0, 0, 0, brightness,
-                            0, 1, 0, 0, brightness,
-                            0, 0, 1, 0, brightness,
-                            0, 0, 0, 1, 0
-                        });
-
-        Bitmap ret = Bitmap.createBitmap(bmp.getWidth(), bmp.getHeight(), bmp.getConfig());
-
-        Canvas canvas = new Canvas(ret);
-
-        Paint paint = new Paint();
-        paint.setColorFilter(new ColorMatrixColorFilter(cm));
-        canvas.drawBitmap(bmp, 0, 0, paint);
-
-        return ret;
+    private static int brightnessHint(Bitmap face) {
+        final int[] pixels = new int[INPUT_SIZE * INPUT_SIZE];
+        face.getPixels(pixels, 0, INPUT_SIZE, 0, 0, INPUT_SIZE, INPUT_SIZE);
+        long sum = 0;
+        for (int p : pixels) {
+            sum += 77 * ((p >> 16) & 0xff) + 150 * ((p >> 8) & 0xff) + 29 * (p & 0xff);
+        }
+        final long mean = sum / 256 / pixels.length;
+        if (mean < TOO_DARK || mean > TOO_BRIGHT) return -1;
+        return mean < DARK || mean > BRIGHT ? 0 : 1;
     }
 }
