@@ -14,6 +14,37 @@ java_library_static {
     ],
 }
 
+// XNNPACK as a TFLite delegate. The sources under jni/tensorflow are copies from
+// external/tensorflow, which doesn't build them.
+cc_library_shared {
+    name: "libyifan_xnnpack",
+    sdk_version: "current",
+    srcs: [
+        "jni/xnnpack_jni.cc",
+        "jni/tensorflow/lite/delegates/xnnpack/*.cc",
+    ],
+    header_libs: [
+        "flatbuffer_headers",
+        "fp16_headers",
+        "gemmlowp_headers",
+        "jni_headers",
+        "libeigen",
+        "libruy_headers",
+        "tensorflow_headers",
+    ],
+    static_libs: [
+        "libtflite_static",
+        "libXNNPACK",
+        "libruy_static",
+    ],
+    shared_libs: ["liblog"],
+    cflags: [
+        "-Wno-unused-function",
+        "-Wno-unused-parameter",
+    ],
+    stl: "libc++_static",
+}
+
 // YuNet, MIT, from OpenCV Zoo, converted to TFLite at 320x320.
 prebuilt_etc {
     name: "face-detect-yunet.tflite",

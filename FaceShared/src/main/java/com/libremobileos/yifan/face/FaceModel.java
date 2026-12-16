@@ -63,7 +63,10 @@ import java.util.Map;
 
         final Interpreter.Options options = new Interpreter.Options();
         options.setNumThreads(numThreads);
-        options.setUseXNNPACK(hwAcceleration || enhancedHwAcceleration);
+        if (!hwAcceleration && enhancedHwAcceleration) {
+            final XnnpackDelegate xnnpack = XnnpackDelegate.createOrNull(numThreads);
+            if (xnnpack != null) options.addDelegate(xnnpack);
+        }
         if (hwAcceleration) {
             if (enhancedHwAcceleration) {
                 options.addDelegate(new NnApiDelegate());
